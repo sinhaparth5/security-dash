@@ -22,7 +22,7 @@ class SbomController extends Controller
         /** @var Service $service */
         $service = $request->user();
 
-        $service->syncDependencies($request->dependencies(), [Ecosystem::Go, Ecosystem::Npm]);
+        $service->syncDependencies($request->dependencies(), [Ecosystem::Go, Ecosystem::Npm, Ecosystem::Cpp]);
         $service->update(['requires' => $request->rootRequires(), 'usage_scanned_at' => null]);
         EvaluateService::dispatch($service);
 

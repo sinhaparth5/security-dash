@@ -15,7 +15,13 @@ const canvas = ref<HTMLCanvasElement>();
 const hovered = ref<number | null>(null);
 
 const STEP = 1.1; // seconds per inspected dependency
-const ECOSYSTEMS: Dependency['ecosystem'][] = ['runtime', 'npm', 'go', 'image'];
+const ECOSYSTEMS: Dependency['ecosystem'][] = [
+    'runtime',
+    'npm',
+    'go',
+    'cpp',
+    'image',
+];
 const LEGEND: Record<Status, string> = {
     red: 'patch',
     yellow: 'update',

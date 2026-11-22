@@ -122,6 +122,9 @@ class BomController extends Controller
         return match ($dependency->ecosystem) {
             Ecosystem::Npm => 'pkg:npm/'.str_replace('@', '%40', $dependency->name).'@'.$version,
             Ecosystem::Go => 'pkg:golang/'.$dependency->name.'@'.$version,
+            Ecosystem::Cpp => str_starts_with($dependency->name, 'github.com/')
+                ? 'pkg:github/'.substr($dependency->name, 11).'@'.$version
+                : 'pkg:generic/'.rawurlencode(basename($dependency->name)).'@'.$version.'?vcs_url='.rawurlencode('git+https://'.$dependency->name),
             default => 'pkg:generic/'.rawurlencode($dependency->name).'@'.$version,
         };
     }

@@ -15,7 +15,7 @@ use Symfony\Component\Finder\Finder;
 /**
  * Reads a repository's dependencies at a commit, the way a reporter would from inside it: npm, pnpm,
  * Yarn and Bun lockfiles through the Node reporter itself (with its import scan, so reachability works
- * without one), and go.mod for Go modules.
+ * without one), go.mod for Go modules, and for C and C++ the git dependencies CMake fetches and the submodules.
  */
 class RepositoryScanner
 {
@@ -23,6 +23,8 @@ class RepositoryScanner
      * Largest source tarball worth downloading.
      */
     private const MAX_BYTES = 200 * 1024 * 1024;
+
+    private const SKIPPED = ['node_modules', 'vendor', '.git', 'dist', 'build'];
 
     private const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock'];
 
@@ -51,13 +53,14 @@ class RepositoryScanner
 
             $npm = $this->npm($source);
             $go = $this->go($source);
+            $cpp = $this->cpp($source, $repository, $sha);
 
-            if ($npm === null && $go === []) {
-                throw new RuntimeException('Found no lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock) or go.mod to read.');
+            if ($npm === null && $go === [] && $cpp === []) {
+                throw new RuntimeException('Found no lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock), go.mod, git submodule or CMake git dependency to read.');
             }
 
             return [
-                'dependencies' => [...$npm['dependencies'] ?? [], ...$go],
+                'dependencies' => [...$npm['dependencies'] ?? [], ...$go, ...$cpp],
                 'requires' => $npm['requires'] ?? null,
                 'usage_scanned' => $npm['usage_scanned'] ?? false,
             ];
@@ -159,6 +162,65 @@ class RepositoryScanner
     }
 
     /**
+     * C and C++ dependencies pinned in git: CMake's FetchContent_Declare, ExternalProject_Add and CPM calls
+     * with a repository and tag, and submodules at the commit the repository points them to.
+     *
+     * @return array<string, array{ecosystem: string, name: string, version: string}>
+     */
+    private function cpp(string $source, string $repository, string $sha): array
+    {
+        $pinned = [];
+        $files = Finder::create()->files()->in($source)->name(['CMakeLists.txt', '*.cmake'])->depth('< 4')
+            ->exclude(self::SKIPPED)->ignoreVCS(true);
+
+        foreach ($files as $file) {
+            // A # starts a comment unless it's inside a word, as in CPM's "gh:fmtlib/fmt#10.2.1".
+            $cmake = (string) preg_replace('/(^|\s)#.*$/m', '', $file->getContents());
+            preg_match_all('/\b(?:FetchContent_Declare|ExternalProject_Add|CPMAddPackage|CPMFindPackage)\s*\(([^)]*)\)/i', $cmake, $calls);
+
+            foreach ($calls[1] as $arguments) {
+                // CPM's shorthand: "gh:owner/repo@1.2.3" or "gh:owner/repo#tag".
+                if (preg_match('/^\s*"?gh:([\w.-]+\/[\w.-]+?)[@#]([^"\s]+)/', $arguments, $match)) {
+                    $pinned["github.com/{$match[1]}"] = $match[2];
+
+                    continue;
+                }
+
+                $argument = fn (string $name) => preg_match('/\b'.$name.'\s+"?([^"\s]+)/', $arguments, $match) ? $match[1] : null;
+                $url = $argument('GIT_REPOSITORY') ?? (($github = $argument('GITHUB_REPOSITORY')) === null ? null : "github.com/{$github}");
+                $tag = $argument('GIT_TAG') ?? $argument('VERSION');
+
+                if ($url !== null && $tag !== null) {
+                    $pinned[$url] = $tag;
+                }
+            }
+        }
+
+        if (is_file($source.'/.gitmodules')) {
+            $commits = $this->github->submodules($repository, $sha);
+
+            foreach (preg_split('/^\s*\[submodule\b/m', File::get($source.'/.gitmodules')) ?: [] as $section) {
+                $setting = fn (string $key) => preg_match('/^\s*'.$key.'\s*=\s*(.+?)\s*$/m', $section, $match) ? $match[1] : null;
+
+                if (($url = $setting('url')) !== null && isset($commits[(string) $setting('path')])) {
+                    $pinned[$url] = $commits[(string) $setting('path')];
+                }
+            }
+        }
+
+        $dependencies = [];
+
+        foreach ($pinned as $url => $version) {
+            // A ${VARIABLE} can't be resolved without running CMake.
+            if (($name = Osv::gitRepository($url)) !== null && ! str_contains($version, '$') && strlen($version) <= 100) {
+                $dependencies[Ecosystem::Cpp->value.'|'.$name] = ['ecosystem' => Ecosystem::Cpp->value, 'name' => $name, 'version' => $version];
+            }
+        }
+
+        return $dependencies;
+    }
+
+    /**
      * The file with one of these names nearest the repository root, outside dependency and build folders.
      *
      * @param  list<string>  $names
@@ -166,7 +228,7 @@ class RepositoryScanner
     private function shallowest(string $source, array $names): ?string
     {
         $found = iterator_to_array(Finder::create()->files()->in($source)->name($names)->depth('< 4')
-            ->exclude(['node_modules', 'vendor', '.git', 'dist', 'build'])->ignoreDotFiles(false)->ignoreVCS(true), false);
+            ->exclude(self::SKIPPED)->ignoreDotFiles(false)->ignoreVCS(true), false);
 
         usort($found, fn ($a, $b) => [substr_count($a->getRelativePathname(), '/'), array_search($a->getFilename(), $names, true)]
             <=> [substr_count($b->getRelativePathname(), '/'), array_search($b->getFilename(), $names, true)]);

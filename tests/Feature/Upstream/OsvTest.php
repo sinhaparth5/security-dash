@@ -133,3 +133,29 @@ test('a vulnerability record that failed during prefetch still fails grading ins
 
     app(Osv::class)->advisories([$lodash]);
 })->throws(RequestException::class);
+
+test('C and C++ dependencies are queried by git repository at their tag or commit and matched by repository', function () {
+    $zlib = Dependency::factory()->create(['ecosystem' => Ecosystem::Cpp, 'name' => 'github.com/madler/zlib', 'version' => 'v1.2.11']);
+    $fmt = Dependency::factory()->create(['ecosystem' => Ecosystem::Cpp, 'name' => 'github.com/fmtlib/fmt', 'version' => str_repeat('a', 40)]);
+
+    Http::fake([
+        'api.osv.dev/v1/querybatch' => Http::response(['results' => [['vulns' => [['id' => 'CVE-2022-37434', 'modified' => '2026-01-01T00:00:00Z']]], []]]),
+        'api.osv.dev/v1/vulns/CVE-2022-37434' => Http::response([
+            'id' => 'CVE-2022-37434',
+            'affected' => [
+                ['ranges' => [['type' => 'GIT', 'repo' => 'https://github.com/madler/zlib.git', 'events' => [['introduced' => '0'], ['fixed' => '1eb7682f845ac9e9bf9ae35bbfb3bad5dacbd91d']]]]],
+                ['ranges' => [['type' => 'GIT', 'repo' => 'https://github.com/nodejs/node', 'events' => [['introduced' => '0']]]]],
+            ],
+        ]),
+    ]);
+
+    $advisories = app(Osv::class)->advisories([$zlib, $fmt]);
+
+    Http::assertSent(fn (Request $request) => $request->url() !== 'https://api.osv.dev/v1/querybatch' || $request['queries'] === [
+        ['package' => ['name' => 'https://github.com/madler/zlib', 'ecosystem' => 'GIT'], 'version' => 'v1.2.11'],
+        ['package' => ['name' => 'https://github.com/fmtlib/fmt', 'ecosystem' => 'GIT'], 'commit' => str_repeat('a', 40)],
+    ]);
+    expect($advisories[$zlib->id])->toHaveCount(1)
+        ->and($advisories[$zlib->id][0])->toMatchArray(['osv_id' => 'CVE-2022-37434', 'fixed_version' => null])
+        ->and($advisories[$fmt->id])->toBe([]);
+});

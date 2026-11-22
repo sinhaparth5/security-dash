@@ -55,7 +55,7 @@ class ScanRepository implements ShouldQueue
 
         // Past the scan a RuntimeException can be a database error, so nothing here is shown on the check.
         try {
-            $this->service->syncDependencies($scan['dependencies'], [Ecosystem::Go, Ecosystem::Npm]);
+            $this->service->syncDependencies($scan['dependencies'], [Ecosystem::Go, Ecosystem::Npm, Ecosystem::Cpp]);
             $this->service->update(['requires' => $scan['requires'], 'usage_scanned_at' => $scan['usage_scanned'] ? now() : null]);
             EvaluateService::dispatchSync($this->service);
         } catch (Throwable $e) {

@@ -63,7 +63,8 @@ class EvaluateService implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $graph = DependencyGraph::of($this->service, $dependencies);
         $isRed = fn (iterable $advisories) => collect($advisories)->pluck('osv_id')->diff($accepted)->isNotEmpty();
         // An advisory with nothing to upgrade to can't be patched, so it warns instead of turning Red.
-        $isPatchable = fn (array $advisory) => $advisory['fixed_version'] !== null || preg_match('/^(MAL|EOL)-/', $advisory['osv_id']);
+        // C and C++ fixes land as commits rather than versions OSV names, so their advisories count as patchable.
+        $isPatchable = fn (array $advisory, Dependency $dependency) => $advisory['fixed_version'] !== null || $dependency->ecosystem === Ecosystem::Cpp || preg_match('/^(MAL|EOL)-/', $advisory['osv_id']);
         $isMalicious = fn (array $advisory) => str_starts_with($advisory['osv_id'], 'MAL-');
 
         $evaluations = $dependencies->map(function (Dependency $dependency) use ($osvAdvisories, $releases, $isRed, $isPatchable, $isMalicious, $graph) {
@@ -85,7 +86,7 @@ class EvaluateService implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $isTracked = array_key_exists($dependency->id, $osvAdvisories) || $dependency->ecosystem === Ecosystem::Runtime;
 
             $status = match (true) {
-                $isRed(array_filter($advisories, fn (array $advisory) => $isMalicious($advisory) || ($isPatchable($advisory) && $advisory['reachable'] !== false))) => ServiceStatus::Red,
+                $isRed(array_filter($advisories, fn (array $advisory) => $isMalicious($advisory) || ($isPatchable($advisory, $dependency) && $advisory['reachable'] !== false))) => ServiceStatus::Red,
                 $isRed($advisories) => ServiceStatus::Yellow,
                 $latestVersion !== null && version_compare(Releases::normalize($dependency->version), $latestVersion, '<') => ServiceStatus::Yellow,
                 $isTracked => ServiceStatus::Green,

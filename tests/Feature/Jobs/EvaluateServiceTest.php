@@ -81,6 +81,16 @@ test('an advisory with no fixed version turns the dependency yellow and mails no
     Notification::assertNothingSent();
 });
 
+test('a C or C++ advisory turns red though OSV names its fix only as a commit', function () {
+    $dependency = Dependency::factory()->create(['ecosystem' => Ecosystem::Cpp, 'name' => 'github.com/madler/zlib', 'version' => 'v1.2.11']);
+    fakeUpstream([[['id' => 'CVE-2022-37434', 'modified' => '2026-01-01T00:00:00Z']]], osvId: 'CVE-2022-37434');
+
+    EvaluateService::dispatchSync($dependency->service);
+
+    expect($dependency->fresh()->status)->toBe(ServiceStatus::Red);
+    $this->assertDatabaseHas('advisories', ['dependency_id' => $dependency->id, 'osv_id' => 'CVE-2022-37434', 'fixed_version' => null]);
+});
+
 test('an outdated dependency without advisories turns yellow and records the latest version', function () {
     $dependency = Dependency::factory()->create(['ecosystem' => Ecosystem::Npm, 'name' => 'lodash', 'version' => '4.17.21']);
     fakeUpstream([[]], npmLatest: '4.18.1');

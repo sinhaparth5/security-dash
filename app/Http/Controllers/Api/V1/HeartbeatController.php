@@ -20,7 +20,7 @@ class HeartbeatController extends Controller
         /** @var Service $service */
         $service = $request->user();
 
-        $service->syncDependencies($request->manifest(), [Ecosystem::Go, Ecosystem::Npm, Ecosystem::Runtime]);
+        $service->syncDependencies($request->manifest(), [Ecosystem::Go, Ecosystem::Npm, Ecosystem::Cpp, Ecosystem::Runtime]);
         $service->update(['requires' => $request->rootRequires(), 'usage_scanned_at' => $request->usageScanned() ? now() : null]);
         EvaluateService::dispatch($service);
 

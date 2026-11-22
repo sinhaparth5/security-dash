@@ -55,8 +55,36 @@ class Osv
             $dependency->ecosystem === Ecosystem::Go => ['name' => $dependency->name, 'ecosystem' => 'Go'],
             $dependency->ecosystem === Ecosystem::Npm => ['name' => $dependency->name, 'ecosystem' => 'npm'],
             $dependency->ecosystem === Ecosystem::Runtime && $dependency->name === 'go' => ['name' => 'stdlib', 'ecosystem' => 'Go'],
+            // C and C++ have no package registry OSV reads; their CVEs are matched by repository and tag or commit.
+            $dependency->ecosystem === Ecosystem::Cpp => ['name' => 'https://'.$dependency->name, 'ecosystem' => 'GIT'],
             default => null,
         };
+    }
+
+    /**
+     * What a query pins: a git dependency's tag as written, or its commit; anything else its version.
+     *
+     * @return array{version: string}|array{commit: string}
+     */
+    private static function version(Dependency $dependency): array
+    {
+        if ($dependency->ecosystem !== Ecosystem::Cpp) {
+            return ['version' => Releases::normalize($dependency->version)];
+        }
+
+        return preg_match('/^[0-9a-f]{40}$/', $dependency->version) === 1 ? ['commit' => $dependency->version] : ['version' => $dependency->version];
+    }
+
+    /**
+     * A git remote as host/path, e.g. git@github.com:madler/zlib.git becomes github.com/madler/zlib,
+     * or null for anything else, such as a relative submodule URL.
+     */
+    public static function gitRepository(string $url): ?string
+    {
+        $url = (string) preg_replace('#^[\w.-]+@([\w.-]+):(?!//)#', '$1/', trim($url));
+        $url = (string) preg_replace(['#^[a-z+]+://([^@/]+@)?#i', '#(\.git)?/*$#'], '', $url);
+
+        return preg_match('#^[\w-]+(\.[\w-]+)+(:\d+)?(/[\w.~-]+)+$#', $url) === 1 && strlen($url) <= 255 ? $url : null;
     }
 
     /**
@@ -77,7 +105,7 @@ class Osv
                 ->post('https://api.osv.dev/v1/querybatch', [
                     'queries' => array_map(fn (int $index) => [
                         'package' => $this->package($dependencies[$index]),
-                        'version' => Releases::normalize($dependencies[$index]->version),
+                        ...self::version($dependencies[$index]),
                         ...($tokens[$index] === null ? [] : ['page_token' => $tokens[$index]]),
                     ], $pending),
                 ])
@@ -101,7 +129,7 @@ class Osv
     /**
      * The fields of an OSV vulnerability record this app reads.
      *
-     * @return array{id: string, aliases?: list<string>, summary?: string, database_specific?: array{severity?: string}, affected?: list<array{package?: array{name?: string, ecosystem?: string}, ranges?: list<array{events?: list<array{fixed?: string}>}>, ecosystem_specific?: array{imports?: list<array{path: string, symbols?: list<string>}>}}>}
+     * @return array{id: string, aliases?: list<string>, summary?: string, database_specific?: array{severity?: string}, affected?: list<array{package?: array{name?: string, ecosystem?: string}, ranges?: list<array{type?: string, repo?: string, events?: list<array{fixed?: string}>}>, ecosystem_specific?: array{imports?: list<array{path: string, symbols?: list<string>}>}}>}
      */
     private function vulnerability(string $id, string $modified): array
     {
@@ -146,7 +174,7 @@ class Osv
     }
 
     /**
-     * @param  array{id: string, aliases?: list<string>, summary?: string, published?: string, database_specific?: array{severity?: string}, affected?: list<array{package?: array{name?: string, ecosystem?: string}, ranges?: list<array{events?: list<array{fixed?: string}>}>, ecosystem_specific?: array{imports?: list<array{path: string, symbols?: list<string>}>}}>}  $vulnerability
+     * @param  array{id: string, aliases?: list<string>, summary?: string, published?: string, database_specific?: array{severity?: string}, affected?: list<array{package?: array{name?: string, ecosystem?: string}, ranges?: list<array{type?: string, repo?: string, events?: list<array{fixed?: string}>}>, ecosystem_specific?: array{imports?: list<array{path: string, symbols?: list<string>}>}}>}  $vulnerability
      * @return array{osv_id: string, aliases: list<string>, severity: string|null, summary: string|null, published_at: string|null, fixed_version: string|null, affected_packages: list<string>, affected_symbols: list<string>}
      */
     private function advisory(array $vulnerability, Dependency $dependency): array
@@ -154,11 +182,14 @@ class Osv
         $package = $this->package($dependency);
         $current = Releases::normalize($dependency->version);
 
+        $isGit = $dependency->ecosystem === Ecosystem::Cpp;
         $affected = collect($vulnerability['affected'] ?? [])
-            ->filter(fn (array $affected) => ($affected['package']['name'] ?? null) === $package['name']
-                && ($affected['package']['ecosystem'] ?? null) === $package['ecosystem']);
+            ->filter(fn (array $affected) => $isGit
+                ? collect($affected['ranges'] ?? [])->contains(fn (array $range) => ($range['type'] ?? null) === 'GIT' && self::gitRepository($range['repo'] ?? '') === $dependency->name)
+                : ($affected['package']['name'] ?? null) === $package['name'] && ($affected['package']['ecosystem'] ?? null) === $package['ecosystem']);
 
-        $fixedVersion = $affected
+        // Git ranges are fixed by commits, which can't be ordered against a tag without the history.
+        $fixedVersion = $isGit ? null : $affected
             ->flatMap(fn (array $affected) => $affected['ranges'] ?? [])
             ->flatMap(fn (array $range) => $range['events'] ?? [])
             ->pluck('fixed')

@@ -44,12 +44,17 @@ class SbomRequest extends FormRequest
 
         foreach ($this->flatten((array) $this->input('components')) as $component) {
             // pkg:type/namespace/name@version?qualifiers#subpath
-            if (! is_string($component['purl'] ?? null) || ! preg_match('~^pkg:(npm|golang)/([^@?#]+)@([^?#]+)~', $component['purl'], $match)) {
+            if (! is_string($component['purl'] ?? null) || ! preg_match('~^pkg:(npm|golang|github)/([^@?#]+)@([^?#]+)~', $component['purl'], $match)) {
                 continue;
             }
 
-            $ecosystem = $match[1] === 'npm' ? Ecosystem::Npm : Ecosystem::Go;
-            $name = rawurldecode($match[2]);
+            $ecosystem = match ($match[1]) {
+                'npm' => Ecosystem::Npm,
+                'golang' => Ecosystem::Go,
+                // ponytail: any GitHub-hosted component is read as a C/C++ git dependency; fine while those are the only ones SBOMs name this way.
+                default => Ecosystem::Cpp,
+            };
+            $name = ($ecosystem === Ecosystem::Cpp ? 'github.com/' : '').rawurldecode($match[2]);
             $version = rawurldecode($match[3]);
 
             if (strlen($name) <= 255 && strlen($version) <= 100) {

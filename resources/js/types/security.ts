@@ -108,7 +108,7 @@ export type StatusHistory = {
 
 export type Dependency = {
     id: number;
-    ecosystem: 'go' | 'npm' | 'runtime' | 'image';
+    ecosystem: 'go' | 'npm' | 'cpp' | 'runtime' | 'image';
     name: string;
     version: string;
     latest_version: string | null;

@@ -61,3 +61,33 @@ test('a symlinked lockfile is never followed out of the checkout', function () {
 
     unlink($outside);
 });
+
+test('C and C++ dependencies are read from CMake git fetches and from submodules at their pinned commits', function () {
+    fakeTarball([
+        'CMakeLists.txt' => <<<'CMAKE'
+            include(FetchContent)
+            FetchContent_Declare(zlib
+              GIT_REPOSITORY https://github.com/madler/zlib.git
+              GIT_TAG v1.2.11) # pinned
+            # FetchContent_Declare(old GIT_REPOSITORY https://github.com/acme/old.git GIT_TAG v1)
+            CPMAddPackage("gh:fmtlib/fmt#10.2.1")
+            CPMAddPackage(NAME json GITHUB_REPOSITORY nlohmann/json VERSION 3.11.3)
+            FetchContent_Declare(dynamic GIT_REPOSITORY https://github.com/acme/dynamic.git GIT_TAG ${DYNAMIC_TAG})
+            CMAKE,
+        '.gitmodules' => "[submodule \"third_party/openssl\"]\n\tpath = third_party/openssl\n\turl = git@github.com:openssl/openssl.git\n[submodule \"local\"]\n\tpath = local\n\turl = ../local.git\n",
+    ]);
+    Http::fake(['api.github.com/repos/acme/billing/git/trees/abc*' => Http::response(['tree' => [
+        ['path' => 'third_party/openssl', 'type' => 'commit', 'sha' => str_repeat('b', 40)],
+        ['path' => 'local', 'type' => 'commit', 'sha' => str_repeat('c', 40)],
+        ['path' => 'CMakeLists.txt', 'type' => 'blob', 'sha' => str_repeat('d', 40)],
+    ]])]);
+
+    $scan = app(RepositoryScanner::class)->scan('acme/billing', 'abc');
+
+    expect(array_map(fn (array $dependency) => $dependency['version'], $scan['dependencies']))->toBe([
+        'cpp|github.com/madler/zlib' => 'v1.2.11',
+        'cpp|github.com/fmtlib/fmt' => '10.2.1',
+        'cpp|github.com/nlohmann/json' => '3.11.3',
+        'cpp|github.com/openssl/openssl' => str_repeat('b', 40),
+    ]);
+});

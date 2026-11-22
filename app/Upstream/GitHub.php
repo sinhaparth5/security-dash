@@ -362,6 +362,19 @@ class GitHub
     }
 
     /**
+     * The commit each git submodule is pinned to at a commit, keyed by its path. Tarballs leave submodules out.
+     *
+     * @return array<string, string>
+     */
+    public function submodules(string $repository, string $sha): array
+    {
+        return $this->api($repository)->get("repos/{$repository}/git/trees/{$sha}", ['recursive' => 1])->throw()->collect('tree')
+            ->where('type', 'commit')
+            ->pluck('sha', 'path')
+            ->all();
+    }
+
+    /**
      * Every file in the repository at a commit, outside node_modules and vendor.
      * ponytail: one recursive tree listing; GitHub truncates trees past ~100k entries.
      *
