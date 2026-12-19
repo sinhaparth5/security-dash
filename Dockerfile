@@ -5,8 +5,11 @@ FROM dunglas/frankenphp:1-php8.5-trixie AS base
 
 WORKDIR /app
 
+# memory_limit: the upgrade planner decodes whole npm packuments (thousands of releases for next,
+# typescript...); the queue worker died at the default 128M.
 RUN install-php-extensions pdo_pgsql pcntl intl zip \
-    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && echo 'memory_limit=512M' > "$PHP_INI_DIR/conf.d/zz-memory.ini"
 
 # Baked-in production defaults. DB_CONNECTION is pinned to PostgreSQL; the app refuses to boot otherwise.
 ENV APP_ENV=production \
@@ -55,7 +58,9 @@ RUN setcap -r /usr/local/bin/frankenphp \
 
 COPY --from=build --chown=root:root /app /app
 
-RUN chown -R laravel:laravel storage bootstrap/cache /data/caddy /config/caddy \
+# /config/psysh: tinker writes its history under XDG_CONFIG_HOME (/config).
+RUN mkdir -p /config/psysh \
+    && chown -R laravel:laravel storage bootstrap/cache /data/caddy /config/caddy /config/psysh \
     && chmod -R ug=rwX,o= storage bootstrap/cache
 
 USER laravel
